@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
+from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
@@ -81,3 +82,29 @@ class OpenAIStreamTruncationMixin:
 
 class GuardedChatOpenAI(OpenAIEmptyChoicesMixin, OpenAIStreamTruncationMixin, ChatOpenAI):
     """ChatOpenAI with typed handling for empty choices and truncated tool-call streams."""
+
+    def _get_request_payload(self, input_: LanguageModelInput, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        tools = payload.get("tools")
+        if isinstance(tools, list):
+            payload["tools"] = [_adapt_str_replace_schema(tool) for tool in tools]
+        return payload
+
+
+def _adapt_str_replace_schema(tool: Any) -> Any:
+    # Chat Completions nests the function, Responses puts its fields on the tool.
+    # Some gateways reject a root oneOf. Keep the single/batch check in local
+    # validation and approval, and never mutate a shared tool declaration.
+    if not isinstance(tool, dict) or tool.get("type") != "function":
+        return tool
+    function = tool.get("function", tool)
+    if not isinstance(function, dict) or function.get("name") != "str_replace":
+        return tool
+    parameters = function.get("parameters")
+    if not isinstance(parameters, dict) or "oneOf" not in parameters:
+        return tool
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict) or not {"old_str", "new_str", "edits"} <= properties.keys():
+        return tool
+    adapted = {**function, "parameters": {k: v for k, v in parameters.items() if k != "oneOf"}}
+    return {**tool, "function": adapted} if "function" in tool else adapted

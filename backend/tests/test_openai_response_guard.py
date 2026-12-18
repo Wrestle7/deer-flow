@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from unittest.mock import MagicMock
 
 import httpx
@@ -12,7 +13,23 @@ from deerflow.agents.middlewares.model_length_finish_reason_middleware import Mo
 from deerflow.models.openai_response import GuardedChatOpenAI
 from deerflow.models.patched_deepseek import PatchedChatDeepSeek
 from deerflow.models.response_errors import STREAM_TRUNCATED_METADATA_KEY, EmptyModelResponseError
+from deerflow.sandbox.tools import read_file_tool, str_replace_tool
 from deerflow.subagents.status_contract import make_subagent_additional_kwargs
+
+
+@pytest.mark.parametrize("responses", [False, True])
+def test_str_replace_wire_schema_preserves_local_validation(responses):
+    model = GuardedChatOpenAI(model="gpt-5", use_responses_api=responses, api_key=lambda: os.environ["OPENAI_API_KEY"])
+    bound = model.bind_tools([str_replace_tool, read_file_tool])
+    original = bound.kwargs["tools"][0]["function"]["parameters"]
+    assert "oneOf" in original
+
+    payload = model._get_request_payload("hello", **bound.kwargs)
+    edit, read = [tool.get("function", tool) for tool in payload["tools"]]
+    assert edit["parameters"] == {k: v for k, v in original.items() if k != "oneOf"}
+    assert read["parameters"] == bound.kwargs["tools"][1]["function"]["parameters"]
+    assert "oneOf" in original
+    assert "oneOf" in str_replace_tool.tool_call_schema.model_json_schema()
 
 
 def test_http_200_with_empty_choices_raises_retryable_response_error():
